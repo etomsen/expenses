@@ -22,6 +22,13 @@
   onMount(async () => {
     // Instant with EUR preselected; the rest of the codes arrive from the DB.
     currenciesApi.loadCodes((codes) => (currencies = codes));
+    // Pre-select the last used currency (per-device UI preference). Applied
+    // against the instantly-available cached codes only — never waits for the
+    // background DB refresh.
+    try {
+      const last = localStorage.getItem('tomsy.lastCurrency');
+      if (last && currencies.includes(last)) form.currency = last;
+    } catch (e) {}
     // Instant: show categories from the localStorage cache so the form is
     // usable without waiting for PGLite (~16MB) to boot.
     try {
@@ -68,6 +75,9 @@
     message = '';
     try {
       const saved = await expenses.create(payload);
+      try {
+        localStorage.setItem('tomsy.lastCurrency', form.currency);
+      } catch (e) {}
       message =
         'Saved expense #' + saved.id +
         (saved.amount_currency ? ' (' + saved.amount_currency + ' → ' + saved.amount + ' EUR)' : '');

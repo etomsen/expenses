@@ -1,4 +1,5 @@
 import { categoriesInterceptors } from './categories.interceptor.js';
+import { currenciesInterceptors } from './currencies.interceptor.js';
 import { expensesInterceptors } from './expenses.interceptor.js';
 import { chartsInterceptors } from './charts.interceptor.js';
 import { budgetsInterceptors } from './budgets.interceptor.js';
@@ -8,6 +9,7 @@ import { databaseInterceptors } from './database.interceptor.js';
 // generic ones within each resource module.
 export const interceptors = [
   ...categoriesInterceptors,
+  ...currenciesInterceptors,
   ...expensesInterceptors,
   ...chartsInterceptors,
   ...budgetsInterceptors,

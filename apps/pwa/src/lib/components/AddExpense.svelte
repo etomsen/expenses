@@ -2,10 +2,11 @@
   // Add-expense form (index.html). Categories load from a localStorage cache
   // first (instant) so the form is usable before PGLite boots, then refresh.
   import * as categories from '../client/categories.api.js';
+  import * as currenciesApi from '../client/currencies.api.js';
   import * as expenses from '../client/expenses.api.js';
   import { onMount } from 'svelte';
 
-  const currencies = ['EUR', 'RUB', 'BYN', 'USD'];
+  let currencies = $state(['EUR']);
 
   let form = $state({
     date: new Date().toISOString().slice(0, 10),
@@ -19,6 +20,8 @@
   let message = $state('');
 
   onMount(async () => {
+    // Instant with EUR preselected; the rest of the codes arrive from the DB.
+    currenciesApi.loadCodes((codes) => (currencies = codes));
     // Instant: show categories from the localStorage cache so the form is
     // usable without waiting for PGLite (~16MB) to boot.
     try {
@@ -65,7 +68,9 @@
     message = '';
     try {
       const saved = await expenses.create(payload);
-      message = 'Saved expense #' + saved.id;
+      message =
+        'Saved expense #' + saved.id +
+        (saved.amount_currency ? ' (' + saved.amount_currency + ' → ' + saved.amount + ' EUR)' : '');
       form.amount = '';
       form.description = '';
       form.category = '';

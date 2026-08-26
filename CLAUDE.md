@@ -56,12 +56,20 @@ service worker behind /api/\*").
 - `public/sw/store/db.js` — the actual data layer: one PGLite instance at
   `idb://expenses` (IndexedDB-backed, offline). Tables `category(category PK,
   supercategory, usage_count)` and `expenses(id, data DATE, amount, currency,
-  description, category, supercategory, created_at)`, plus budgets. Categories are
-  **seeded only on first launch**; unknown CSV-import categories fall back to
-  **`Непонятно`**. `desc` is a reserved SQL word → the column is `description`
-  (aliased `AS desc` in SELECTs).
+  amount_currency, description, category, supercategory, created_at)`, plus
+  budgets and `currency(code PK, rate)` (units per 1 EUR). Categories and
+  currency rates are **seeded only on first launch**; unknown CSV-import
+  categories fall back to **`Непонятно`**. `desc` is a reserved SQL word → the
+  column is `description` (aliased `AS desc` in SELECTs).
+  **EUR is the base currency**: expenses entered in USD/RUB/BYN are converted to
+  EUR at save time (insert/update in db.js); `amount` is always EUR, the
+  original entry is kept as display-only text in `amount_currency`
+  (e.g. `"999 RUB"`, NULL for EUR) and never used in calculations. Rates change
+  only via the navbar DB menu "Currencies" → "Update currencies" action
+  (fetches open.er-api.com inside the SW).
 - `public/sw/interceptors/*` — per-resource handlers matched by `app-sw.js` for
-  `/api/categories`, `/api/expenses`, `/api/supercategory-totals`, `/api/budgets`,
+  `/api/categories`, `/api/currencies` (+ `/api/currencies/refresh`),
+  `/api/expenses`, `/api/supercategory-totals`, `/api/budgets`,
   `/api/reset`, `/api/import`, `/api/export`. GET responses are cached; writes bust
   that cache.
 - `src/lib/client/*.api.js` + `http.js` — the page's typed wrappers around `fetch`

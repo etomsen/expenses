@@ -5,6 +5,7 @@
   // worker internally (see lib/client/http.js).
   import * as expenses from '../client/expenses.api.js';
   import * as budgets from '../client/budgets.api.js';
+  import * as currenciesApi from '../client/currencies.api.js';
   import * as database from '../client/database.api.js';
   // Navbar mask icons (phone layout). Imported through Vite so they get hashed
   // + precached; applied via the --icon CSS variable on each span.
@@ -25,6 +26,10 @@
   let budgetImportFile = $state(null);
   let budgetImportMessage = $state('');
   let budgetSkipped = $state([]);
+  let showCurrencies = $state(false);
+  let currencyRates = $state([]);
+  let currenciesUpdating = $state(false);
+  let currenciesMessage = $state('');
 
   function isCurrent(file) {
     const path = location.pathname.split('/').pop() || 'index.html';
@@ -122,6 +127,36 @@
     }
   }
 
+  async function openCurrencies() {
+    currenciesMessage = '';
+    currencyRates = [];
+    showCurrencies = true;
+    try {
+      currencyRates = await currenciesApi.list();
+    } catch (e) {
+      console.error(e);
+      currenciesMessage = 'Could not load currencies: ' + e.message;
+    }
+  }
+
+  // Rates change ONLY here (explicit user action); a failed fetch leaves the
+  // stored rates untouched.
+  async function runCurrenciesUpdate() {
+    if (currenciesUpdating) return;
+    currenciesUpdating = true;
+    currenciesMessage = '';
+    try {
+      const r = await currenciesApi.refresh();
+      currencyRates = r.currencies;
+      currenciesMessage = 'Updated ' + r.updated + ' rates.';
+    } catch (e) {
+      console.error(e);
+      currenciesMessage = 'Update failed: ' + e.message;
+    } finally {
+      currenciesUpdating = false;
+    }
+  }
+
   // Close the DB dropdown, then run the chosen action.
   function fromMenu(e, action) {
     e.preventDefault();
@@ -153,6 +188,7 @@
             <li><a href="#" onclick={(e) => fromMenu(e, runExport)}>Export</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, openBudgetImport)}>Budgets Import</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, runBudgetExport)}>Budgets Export</a></li>
+            <li><a href="#" onclick={(e) => fromMenu(e, openCurrencies)}>Currencies</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, () => (showReset = true))}>Reset</a></li>
           </ul>
         </details>
@@ -231,6 +267,34 @@
       <button class="secondary" onclick={() => (showBudgetImport = false)} disabled={budgetImporting}>Close</button>
       <button onclick={runBudgetImport} disabled={budgetImporting || !budgetImportFile} aria-busy={budgetImporting}>
         {budgetImporting ? 'Importing…' : 'Import'}
+      </button>
+    </footer>
+  </article>
+</dialog>
+
+<!-- Currency rates modal (Pico): view stored rates, refresh from the internet -->
+<dialog open={showCurrencies}>
+  <article>
+    <header>
+      <button aria-label="Close" rel="prev" onclick={() => { if (!currenciesUpdating) showCurrencies = false; }}></button>
+      <p><strong>Currencies</strong></p>
+    </header>
+    <p>Exchange rates per 1 EUR. Expenses entered in a foreign currency are converted to EUR with these rates at save time; updating them requires the network and never changes saved expenses.</p>
+    {#if currencyRates.length > 0}
+      <table>
+        <thead><tr><th scope="col">Currency</th><th scope="col">Rate</th></tr></thead>
+        <tbody>
+          {#each currencyRates as c (c.code)}
+            <tr><th scope="row">{c.code}</th><td>{c.rate}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+    {#if currenciesMessage}<p>{currenciesMessage}</p>{/if}
+    <footer>
+      <button class="secondary" onclick={() => (showCurrencies = false)} disabled={currenciesUpdating}>Close</button>
+      <button onclick={runCurrenciesUpdate} disabled={currenciesUpdating} aria-busy={currenciesUpdating}>
+        {currenciesUpdating ? 'Updating…' : 'Update currencies'}
       </button>
     </footer>
   </article>

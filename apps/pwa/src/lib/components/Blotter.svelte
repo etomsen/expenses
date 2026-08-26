@@ -2,10 +2,11 @@
   // Expense table (blotter.html): period filters, category/supercategory
   // filters via the URL, edit/delete modal, running total.
   import * as categories from '../client/categories.api.js';
+  import * as currenciesApi from '../client/currencies.api.js';
   import * as expensesApi from '../client/expenses.api.js';
   import { onMount } from 'svelte';
 
-  const currencies = ['EUR', 'RUB', 'BYN', 'USD'];
+  let currencies = $state(['EUR']);
   const periods = [
     { key: 'week', label: 'Week' },
     { key: '2weeks', label: '2 weeks' },
@@ -28,6 +29,7 @@
   let edit = $state({ id: null, date: '', amount: '', currency: 'EUR', category: '', description: '' });
 
   onMount(async () => {
+    currenciesApi.loadCodes((codes) => (currencies = codes));
     try {
       // Optional ?category / ?supercategory / ?period filters.
       const params = new URLSearchParams(location.search);
@@ -76,11 +78,14 @@
 
   function openEdit(e) {
     editMessage = '';
+    // Edit the ORIGINAL entry (e.g. "999 RUB"), not the converted EUR amount —
+    // saving re-converts with the currently stored rates.
+    const original = /^(\S+) ([A-Z]{3})$/.exec(e.amount_currency || '');
     edit = {
       id: e.id,
       date: formatDate(e.data),
-      amount: String(e.amount),
-      currency: e.currency,
+      amount: original ? original[1] : String(e.amount),
+      currency: original ? original[2] : e.currency,
       category: e.category,
       description: e.desc || '',
     };
@@ -170,6 +175,7 @@
         <tr>
           <th scope="col">Date</th>
           <th scope="col">Amount</th>
+          <th scope="col">Original</th>
           <th scope="col">Category</th>
           <th scope="col">Supercategory</th>
         </tr>
@@ -181,6 +187,7 @@
             <td>
               <a href="#" aria-label="Edit" onclick={(ev) => { ev.preventDefault(); openEdit(e); }}>{e.amount + ' ' + e.currency}</a>
             </td>
+            <td>{e.amount_currency || ''}</td>
             <td>
               <a href={'blotter.html?category=' + encodeURIComponent(e.category)}>{e.category}</a>
             </td>

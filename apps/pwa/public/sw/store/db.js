@@ -43,6 +43,16 @@ const DEFAULT_CATEGORIES = [
   { category: 'Непонятно', supercategory: 'Непонятно' },
 ];
 
+// Rates are "units of currency per 1 EUR" (EUR is the base currency and is
+// always present with rate 1). Seeded once; refreshed only via the explicit
+// "Update currencies" action (see currencies.interceptor.js).
+const DEFAULT_CURRENCIES = [
+  { code: 'EUR', rate: 1 },
+  { code: 'USD', rate: 1.1664 },
+  { code: 'RUB', rate: 98.2 },
+  { code: 'BYN', rate: 3.5215 },
+];
+
 const DB_NAME = 'expenses';
 const IDB_NAME = `/pglite/${DB_NAME}`;
 
@@ -94,6 +104,8 @@ async function createDb() {
         REFERENCES category (category, supercategory)
     );
 
+    ALTER TABLE expenses ADD COLUMN IF NOT EXISTS amount_currency TEXT;
+
     CREATE INDEX IF NOT EXISTS idx_expenses_data ON expenses (data);
     CREATE INDEX IF NOT EXISTS idx_expenses_supercategory ON expenses (supercategory);
     CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category);
@@ -111,6 +123,11 @@ async function createDb() {
     );
 
     CREATE INDEX IF NOT EXISTS idx_budget_date_till ON budget (date_till);
+
+    CREATE TABLE IF NOT EXISTS currency (
+      code TEXT PRIMARY KEY,
+      rate NUMERIC(14, 6) NOT NULL CHECK (rate > 0)
+    );
   `);
 
   // Seed default categories only on first launch (empty table).
@@ -124,6 +141,18 @@ async function createDb() {
     }
   }
 
+  // Seed currency rates only on first launch, but always keep EUR at rate 1.
+  const cur = await db.query(`SELECT COUNT(*)::int AS n FROM currency`);
+  if (cur.rows[0].n === 0) {
+    for (const { code, rate } of DEFAULT_CURRENCIES) {
+      await db.query(`INSERT INTO currency (code, rate) VALUES ($1, $2)`, [code, rate]);
+    }
+  }
+  await db.query(
+    `INSERT INTO currency (code, rate) VALUES ('EUR', 1)
+     ON CONFLICT (code) DO UPDATE SET rate = 1`
+  );
+
   return db;
 }
 
@@ -131,6 +160,42 @@ async function createDb() {
 let dbPromise = null;
 function getDb() {
   return (dbPromise ||= createDb());
+}
+
+export async function listCurrencies() {
+  const db = await getDb();
+  const result = await db.query(
+    `SELECT code, rate::float8 AS rate FROM currency ORDER BY (code <> 'EUR'), code`
+  );
+  return result.rows;
+}
+
+// Overwrite stored rates from a { CODE: rate } map. Only currencies already in
+// the table are updated; EUR is pinned at 1.
+export async function updateCurrencyRates(rates) {
+  const db = await getDb();
+  let updated = 0;
+  for (const { code } of await listCurrencies()) {
+    if (code === 'EUR') continue;
+    const rate = Number(rates[code]);
+    if (!Number.isFinite(rate) || rate <= 0) continue;
+    await db.query(`UPDATE currency SET rate = $2 WHERE code = $1`, [code, rate]);
+    updated++;
+  }
+  return { updated, currencies: await listCurrencies() };
+}
+
+// Convert an entered amount to the base currency (EUR). Returns the EUR amount
+// plus the original entry as display text ("999 RUB"; null for EUR entries).
+async function toBase(db, amount, currency) {
+  const code = String(currency || 'EUR').toUpperCase();
+  if (code === 'EUR') return { amount, original: null };
+  const result = await db.query(`SELECT rate::float8 AS rate FROM currency WHERE code = $1`, [code]);
+  if (!result.rows.length) throw new Error(`Unknown currency: ${code}`);
+  return {
+    amount: Math.round((amount / result.rows[0].rate) * 100) / 100,
+    original: `${amount} ${code}`,
+  };
 }
 
 export async function listCategories() {
@@ -165,7 +230,7 @@ export async function listExpenses({ category, supercategory, period } = {}) {
   if (PERIOD_RANGES[period]) where.push(PERIOD_RANGES[period]);
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const result = await db.query(
-    `SELECT id, to_char(data, 'YYYY-MM-DD') AS data, amount, currency, description AS desc, category, supercategory
+    `SELECT id, to_char(data, 'YYYY-MM-DD') AS data, amount, currency, amount_currency, description AS desc, category, supercategory
      FROM expenses
      ${clause}
      ORDER BY data DESC, id DESC`,
@@ -233,7 +298,7 @@ export async function getBudget(id) {
 export async function budgetExpenses(id) {
   const db = await getDb();
   const result = await db.query(
-    `SELECT e.id, to_char(e.data, 'YYYY-MM-DD') AS data, e.amount, e.currency,
+    `SELECT e.id, to_char(e.data, 'YYYY-MM-DD') AS data, e.amount, e.currency, e.amount_currency,
             e.description AS desc, e.category, e.supercategory
      FROM expenses e
      JOIN budget b ON b.id = $1
@@ -273,11 +338,12 @@ export async function deleteBudget(id) {
 
 export async function insertExpense({ data, amount, currency, desc, category, supercategory }) {
   const db = await getDb();
+  const base = await toBase(db, amount, currency);
   const result = await db.query(
-    `INSERT INTO expenses (data, amount, currency, description, category, supercategory)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING id, to_char(data, 'YYYY-MM-DD') AS data, amount, currency, description AS desc, category, supercategory`,
-    [data, amount, currency, desc, category, supercategory]
+    `INSERT INTO expenses (data, amount, currency, amount_currency, description, category, supercategory)
+     VALUES ($1, $2, 'EUR', $3, $4, $5, $6)
+     RETURNING id, to_char(data, 'YYYY-MM-DD') AS data, amount, currency, amount_currency, description AS desc, category, supercategory`,
+    [data, base.amount, base.original, desc, category, supercategory]
   );
   try {
     await db.query(`UPDATE category SET usage_count = usage_count + 1 WHERE category = $1`, [category]);
@@ -289,12 +355,13 @@ export async function insertExpense({ data, amount, currency, desc, category, su
 
 export async function updateExpense(id, { data, amount, currency, desc, category, supercategory }) {
   const db = await getDb();
+  const base = await toBase(db, amount, currency);
   const result = await db.query(
     `UPDATE expenses
-     SET data = $2, amount = $3, currency = $4, description = $5, category = $6, supercategory = $7
+     SET data = $2, amount = $3, currency = 'EUR', amount_currency = $4, description = $5, category = $6, supercategory = $7
      WHERE id = $1
-     RETURNING id, to_char(data, 'YYYY-MM-DD') AS data, amount, currency, description AS desc, category, supercategory`,
-    [id, data, amount, currency, desc, category, supercategory]
+     RETURNING id, to_char(data, 'YYYY-MM-DD') AS data, amount, currency, amount_currency, description AS desc, category, supercategory`,
+    [id, data, base.amount, base.original, desc, category, supercategory]
   );
   return result.rows[0];
 }
@@ -353,16 +420,16 @@ function parseAmount(raw) {
 export async function exportCsv() {
   const db = await getDb();
   const result = await db.query(
-    `SELECT to_char(data, 'YYYY-MM-DD') AS date, amount, currency, category, supercategory, description
+    `SELECT to_char(data, 'YYYY-MM-DD') AS date, amount, currency, amount_currency, category, supercategory, description
      FROM expenses ORDER BY data DESC, id DESC`
   );
   const esc = (v) => {
     const s = v == null ? '' : String(v);
     return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
-  const lines = [['Date', 'Amount', 'Currency', 'Category', 'Subcategory', 'Desc'].join(',')];
+  const lines = [['Date', 'Amount', 'Currency', 'Original', 'Category', 'Subcategory', 'Desc'].join(',')];
   for (const r of result.rows) {
-    lines.push([r.date, r.amount, r.currency, r.category, r.supercategory, r.description].map(esc).join(','));
+    lines.push([r.date, r.amount, r.currency, r.amount_currency, r.category, r.supercategory, r.description].map(esc).join(','));
   }
   return lines.join('\n');
 }
@@ -386,7 +453,7 @@ export async function importCsv(text) {
   if (rows.length === 0) return { total: 0, imported: 0, unmatched: 0, skipped: 0 };
 
   let start = 0;
-  let idx = { date: 0, amount: 1, category: 2, desc: 3, currency: -1 };
+  let idx = { date: 0, amount: 1, category: 2, desc: 3, currency: -1, original: -1 };
   const header = rows[0].map((h) => h.trim().toLowerCase());
   const find = (...names) => {
     for (const n of names) {
@@ -403,6 +470,7 @@ export async function importCsv(text) {
       category: find('category'),
       desc: find('desc', 'description'),
       currency: find('currency'),
+      original: find('original', 'amount_currency'),
     };
     if (idx.date === -1 || idx.amount === -1) {
       throw new Error('CSV header must include a date (Date/When) and an amount (Amount/How much) column.');
@@ -423,11 +491,14 @@ export async function importCsv(text) {
     if (resolved === FALLBACK_CATEGORY) unmatched++;
     const desc = idx.desc >= 0 ? (cols[idx.desc] || '').trim() : '';
     const currency = idx.currency >= 0 && cols[idx.currency] ? cols[idx.currency].trim() : 'EUR';
+    // The exported Amount is already in the base currency — restore verbatim,
+    // no re-conversion; Original (if present) is display text only.
+    const original = idx.original >= 0 && cols[idx.original] ? cols[idx.original].trim() : null;
     try {
       await db.query(
-        `INSERT INTO expenses (data, amount, currency, description, category, supercategory)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [dateRaw, amount, currency, desc, resolved.category, resolved.supercategory]
+        `INSERT INTO expenses (data, amount, currency, amount_currency, description, category, supercategory)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [dateRaw, amount, currency, original, desc, resolved.category, resolved.supercategory]
       );
       imported++;
       usageBump.set(resolved.category, (usageBump.get(resolved.category) || 0) + 1);

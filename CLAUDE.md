@@ -76,6 +76,17 @@ service worker behind /api/\*").
   to those routes. `http.js` `whenReady()` waits until a SW controls the page; the
   api calls await it internally. Import these directly in components — there is **no**
   `window.ExpenseDB` / `__expenseDBReady` global anymore.
+- **CSV import is a merge**, not an append: rows identical to ones already in the
+  DB (all exported fields, multiset counting so N file copies vs. M DB copies add
+  N−M) are skipped as `duplicates`; re-importing an export is a no-op. Applies to
+  both `/api/import` and `/api/budgets/import`.
+- **Manual Yandex Disk sync** (navbar DB menu → "Sync"): `src/lib/client/yadisk.js`
+  (Disk REST API client, OAuth token in localStorage, app-folder scope `app:/`) +
+  `disk-sync.js` (pull `expenses.csv`/`budgets.csv` → merge-import → push the
+  union back; idempotent, syncing devices alternately converges them). Talks to
+  `cloud-api.yandex.net` from the page (the SW passes cross-origin through) — the
+  WebDAV endpoint is unusable in-browser (no CORS headers). Edits/deletes don't
+  propagate (keyless CSV). Spec: `_specs/manual-csv-sync.md`.
 
 ### How a page boots
 

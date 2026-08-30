@@ -434,6 +434,27 @@ export async function exportCsv() {
   return lines.join('\n');
 }
 
+// Multiset of the device's existing rows, keyed by every exported field.
+// Import merges against it: a file row identical to a not-yet-consumed DB row
+// is a duplicate (skipped), so re-importing an export is a no-op while N file
+// copies vs. M DB copies still insert the missing N−M.
+const expenseKey = (date, amount, currency, original, desc, category, supercategory) =>
+  [date, Number(amount).toFixed(2), currency, original || '', desc, category, supercategory].join('\u0000');
+
+async function existingExpenseCounts(db) {
+  const { rows } = await db.query(
+    `SELECT to_char(data, 'YYYY-MM-DD') AS date, amount::float8 AS amount, currency,
+            amount_currency, description, category, supercategory
+     FROM expenses`
+  );
+  const counts = new Map();
+  for (const r of rows) {
+    const k = expenseKey(r.date, r.amount, r.currency, r.amount_currency, r.description, r.category, r.supercategory);
+    counts.set(k, (counts.get(k) || 0) + 1);
+  }
+  return counts;
+}
+
 export async function importCsv(text) {
   const db = await getDb();
   await db.query(
@@ -450,7 +471,7 @@ export async function importCsv(text) {
   };
 
   const rows = parseCsv(text.replace(/^﻿/, ''));
-  if (rows.length === 0) return { total: 0, imported: 0, unmatched: 0, skipped: 0 };
+  if (rows.length === 0) return { total: 0, imported: 0, duplicates: 0, unmatched: 0, skipped: 0 };
 
   let start = 0;
   let idx = { date: 0, amount: 1, category: 2, desc: 3, currency: -1, original: -1 };
@@ -477,7 +498,8 @@ export async function importCsv(text) {
     }
   }
 
-  let total = 0, imported = 0, unmatched = 0, skipped = 0;
+  const existingCounts = await existingExpenseCounts(db);
+  let total = 0, imported = 0, duplicates = 0, unmatched = 0, skipped = 0;
   const usageBump = new Map();
   for (let r = start; r < rows.length; r++) {
     const cols = rows[r];
@@ -488,12 +510,19 @@ export async function importCsv(text) {
     total++;
     if (!dateRaw || Number.isNaN(amount)) { skipped++; continue; }
     const resolved = resolveCategory(idx.category >= 0 ? cols[idx.category] : '');
-    if (resolved === FALLBACK_CATEGORY) unmatched++;
     const desc = idx.desc >= 0 ? (cols[idx.desc] || '').trim() : '';
     const currency = idx.currency >= 0 && cols[idx.currency] ? cols[idx.currency].trim() : 'EUR';
     // The exported Amount is already in the base currency — restore verbatim,
     // no re-conversion; Original (if present) is display text only.
     const original = idx.original >= 0 && cols[idx.original] ? cols[idx.original].trim() : null;
+    const key = expenseKey(dateRaw, amount, currency, original, desc, resolved.category, resolved.supercategory);
+    const have = existingCounts.get(key) || 0;
+    if (have > 0) {
+      existingCounts.set(key, have - 1);
+      duplicates++;
+      continue;
+    }
+    if (resolved === FALLBACK_CATEGORY) unmatched++;
     try {
       await db.query(
         `INSERT INTO expenses (data, amount, currency, amount_currency, description, category, supercategory)
@@ -514,7 +543,7 @@ export async function importCsv(text) {
   } catch (e) {
     console.warn('Could not update usage counts after import:', e);
   }
-  return { total, imported, unmatched, skipped };
+  return { total, imported, duplicates, unmatched, skipped };
 }
 
 // ---- Budgets CSV ----
@@ -538,10 +567,30 @@ export async function exportBudgetsCsv() {
   return lines.join('\n');
 }
 
+const budgetKey = (name, category, supercategory, budget, from, till) =>
+  [name, category || '', supercategory, Number(budget).toFixed(2), from, till].join('\u0000');
+
+async function existingBudgetCounts(db) {
+  const { rows } = await db.query(
+    `SELECT name, category, supercategory, budget::float8 AS budget,
+            to_char(date_from, 'YYYY-MM-DD') AS date_from,
+            to_char(date_till, 'YYYY-MM-DD') AS date_till
+     FROM budget`
+  );
+  const counts = new Map();
+  for (const r of rows) {
+    const k = budgetKey(r.name, r.category, r.supercategory, r.budget, r.date_from, r.date_till);
+    counts.set(k, (counts.get(k) || 0) + 1);
+  }
+  return counts;
+}
+
 // Import budgets from CSV. Columns: Name, Category, Supercategory, Budget, From,
-// Till. A row whose supercategory (or category, when given) isn't in the local
-// category table is skipped and reported. Returns
-// { total, imported, skipped, skippedRows: [{ line, name, reason }] }.
+// Till. Rows identical to a budget already in the DB are merged away as
+// duplicates (multiset semantics, like the expenses import). A row whose
+// supercategory (or category, when given) isn't in the local category table is
+// skipped and reported. Returns
+// { total, imported, duplicates, skipped, skippedRows: [{ line, name, reason }] }.
 export async function importBudgetsCsv(text) {
   const db = await getDb();
   const cats = (await db.query(`SELECT category, supercategory FROM category`)).rows;
@@ -549,7 +598,7 @@ export async function importBudgetsCsv(text) {
   const pairs = new Set(cats.map((c) => c.category + ' ' + c.supercategory));
 
   const rows = parseCsv(text.replace(/^﻿/, ''));
-  if (rows.length === 0) return { total: 0, imported: 0, skipped: 0, skippedRows: [] };
+  if (rows.length === 0) return { total: 0, imported: 0, duplicates: 0, skipped: 0, skippedRows: [] };
 
   let start = 0;
   let idx = { name: 0, category: 1, supercategory: 2, budget: 3, from: 4, till: 5 };
@@ -573,7 +622,8 @@ export async function importBudgetsCsv(text) {
     };
   }
 
-  let total = 0, imported = 0, skipped = 0;
+  const existingCounts = await existingBudgetCounts(db);
+  let total = 0, imported = 0, duplicates = 0, skipped = 0;
   const skippedRows = [];
   for (let r = start; r < rows.length; r++) {
     const cols = rows[r];
@@ -587,6 +637,14 @@ export async function importBudgetsCsv(text) {
     const till = get(idx.till);
     if (!name && !supercategory && Number.isNaN(budget)) continue;
     total++;
+
+    const key = budgetKey(name, category, supercategory, budget, from, till);
+    const have = existingCounts.get(key) || 0;
+    if (have > 0) {
+      existingCounts.set(key, have - 1);
+      duplicates++;
+      continue;
+    }
 
     let reason = null;
     if (!supercategory || !supercats.has(supercategory)) reason = `supercategory "${supercategory}" not in DB`;
@@ -610,5 +668,5 @@ export async function importBudgetsCsv(text) {
       skippedRows.push({ line: r + 1, name, reason: String((e && e.message) || e) });
     }
   }
-  return { total, imported, skipped, skippedRows };
+  return { total, imported, duplicates, skipped, skippedRows };
 }

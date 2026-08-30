@@ -158,6 +158,16 @@ present, 1 skipped").
   replace escape hatch remains Reset + Import.
 - **Expired/revoked token** → sync fails with a "reconnect" message; Connect
   again fixes it.
+- **Browser privacy features block the CSV download** (observed live: Chrome
+  IP Protection / iCloud Private Relay proxy cross-site requests to
+  `yandex.ru`/`yandex.net` — they are on the Masked Domain List — and Yandex
+  drops those proxies on its downloader/storage hosts, so the in-page fetch of
+  the download href dies at network level while uploads and `cloud-api` calls
+  still work). Sync then falls back to a manual step inside the dialog: a link
+  saves the CSV as a regular top-level download (navigations are not proxied),
+  the user picks the saved file, and the merge + upload continue as normal. A
+  file can also be skipped — a skipped file is neither merged nor uploaded, so
+  remote data is never clobbered by an unmerged upload.
 - **Header/format tolerance**: files exported by older app versions (without
   the Original column) and third-party CSVs with recognized headers keep
   importing exactly as today.

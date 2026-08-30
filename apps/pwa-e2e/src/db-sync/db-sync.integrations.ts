@@ -112,3 +112,73 @@ test('Yandex Disk sync pulls, merges and pushes the union', async ({ page }) => 
     await expect(page.locator('main table tbody tr')).toHaveCount(2);
   });
 });
+
+test('blocked CSV download falls back to a manual file pick', async ({ page }) => {
+  // Privacy features (IP Protection / Private Relay) can kill the in-page
+  // fetch of the download href at network level. Simulate it by aborting the
+  // download request; the sync dialog must offer a manual download + pick.
+  const remoteCsv = HEADER + ROW_A;
+  const uploaded: Record<string, string> = {};
+
+  await page.route('https://cloud-api.yandex.net/**', async (route) => {
+    const url = new URL(route.request().url());
+    const name = (url.searchParams.get('path') || '').replace('app:/', '');
+    if (url.pathname.endsWith('/resources/download')) {
+      if (name !== 'expenses.csv') {
+        return route.fulfill({
+          status: 404,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'DiskNotFoundError' }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ href: `https://files.yadisk.mock/download/${name}` }),
+      });
+    }
+    if (url.pathname.endsWith('/resources/upload')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ href: `https://files.yadisk.mock/upload/${name}` }),
+      });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+  });
+
+  await page.route('https://files.yadisk.mock/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.includes('/download/')) return route.abort();
+    uploaded[url.pathname.split('/').pop() as string] = route.request().postData() || '';
+    return route.fulfill({ status: 201, body: '' });
+  });
+
+  const po = new DbSyncPageObject(page);
+  await po.goto();
+
+  await test.step('seed a local-only expense', async () => {
+    await po.importCsv(HEADER + ROW_B);
+    await expect(po.dialog()).toContainText('Imported: 1 new of 1 rows.', { timeout: 30_000 });
+    await po.closeDialog();
+  });
+
+  await test.step('sync offers the manual fallback and completes with it', async () => {
+    await page.evaluate(() => localStorage.setItem('yadisk-token', 'e2e-test-token'));
+    await po.openSync();
+    await po.syncNowButton().click();
+
+    await expect(po.dialog()).toContainText('blocked downloading', { timeout: 30_000 });
+    await expect(po.dialog().getByRole('link', { name: 'Download expenses.csv' })).toBeVisible();
+    await po.dialog().locator('input[type=file]').setInputFiles({
+      name: 'expenses.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from(remoteCsv, 'utf-8'),
+    });
+
+    await expect(po.dialog()).toContainText('Expenses: 1 new of 1 rows.', { timeout: 30_000 });
+    await expect(po.dialog()).toContainText('Budgets: uploaded (no remote file yet).');
+    expect(uploaded['expenses.csv']).toContain('merge row one');
+    expect(uploaded['expenses.csv']).toContain('merge row two');
+  });
+});

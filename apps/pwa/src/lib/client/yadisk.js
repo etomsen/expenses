@@ -62,13 +62,33 @@ export async function checkConnection() {
   if (!res.ok) throw new Error('Yandex Disk: HTTP ' + res.status);
 }
 
+// Thrown when the download href itself is unreachable from this browser.
+// Privacy features that proxy cross-site requests (Chrome IP Protection,
+// iCloud Private Relay) cover *.yandex.ru/net, and Yandex drops their proxies
+// on the downloader/storage hosts — the fetch dies at network level while a
+// plain top-level navigation to the same href still works. Callers can offer
+// that navigation as a manual fallback.
+export class DownloadBlockedError extends Error {
+  constructor(file, href) {
+    super('Browser blocked the download from Yandex Disk');
+    this.name = 'DownloadBlockedError';
+    this.file = file;
+    this.href = href;
+  }
+}
+
 // Returns the file's text, or null when it doesn't exist on Disk yet.
 export async function download(name) {
   const res = await api('/resources/download?path=' + encodeURIComponent('app:/' + name));
   if (res.status === 404) return null;
   if (!res.ok) throw new Error('Yandex Disk download: HTTP ' + res.status);
   const { href } = await res.json();
-  const file = await fetch(href);
+  let file;
+  try {
+    file = await fetch(href);
+  } catch (e) {
+    throw new DownloadBlockedError(name, href);
+  }
   if (!file.ok) throw new Error('Yandex Disk download: HTTP ' + file.status);
   return file.text();
 }

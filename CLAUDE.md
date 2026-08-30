@@ -85,7 +85,11 @@ service worker behind /api/\*").
   `disk-sync.js` (pull `expenses.csv`/`budgets.csv` → merge-import → push the
   union back; idempotent, syncing devices alternately converges them). Talks to
   `cloud-api.yandex.net` from the page (the SW passes cross-origin through) — the
-  WebDAV endpoint is unusable in-browser (no CORS headers). Edits/deletes don't
+  WebDAV endpoint is unusable in-browser (no CORS headers). Browser privacy
+  proxies (Chrome IP Protection / iCloud Private Relay) can kill the CSV
+  download fetch (yandex.ru/net are on the Masked Domain List and Yandex drops
+  those proxies on downloader/storage hosts) — sync then falls back to a manual
+  "save the file, pick it here" step in the dialog. Edits/deletes don't
   propagate (keyless CSV). Spec: `_specs/manual-csv-sync.md`.
 
 ### How a page boots

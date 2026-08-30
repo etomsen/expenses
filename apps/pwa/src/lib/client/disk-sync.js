@@ -9,8 +9,25 @@ import * as budgets from './budgets.api.js';
 const EXPENSES_FILE = 'expenses.csv';
 const BUDGETS_FILE = 'budgets.csv';
 
-async function syncOne(name, api) {
-  const remote = await yadisk.download(name);
+// onBlockedDownload(name, href): called when the browser refuses the CSV
+// download at network level (see DownloadBlockedError in yadisk.js). Must
+// resolve with the file's text obtained another way (e.g. the user saved the
+// href as a regular top-level download and picked the file), or null to skip
+// this file entirely. A skipped file is NOT uploaded either — uploading
+// without merging first would clobber the remote rows we failed to pull.
+async function syncOne(name, api, onBlockedDownload) {
+  let remote;
+  try {
+    remote = await yadisk.download(name);
+  } catch (e) {
+    if (e instanceof yadisk.DownloadBlockedError && onBlockedDownload) {
+      const text = await onBlockedDownload(e.file, e.href);
+      if (text == null) return { skipped: true };
+      remote = text;
+    } else {
+      throw e;
+    }
+  }
   // null merged = first-ever sync (no remote file yet) — nothing to pull.
   const merged = remote == null ? null : await api.importCsv(remote);
   await yadisk.upload(name, await api.exportCsv());
@@ -19,9 +36,9 @@ async function syncOne(name, api) {
 
 // Runs both files; a failure on either aborts the rest and propagates (the
 // merge is transaction-free but non-destructive, so a partial sync is safe).
-export async function sync() {
+export async function sync({ onBlockedDownload } = {}) {
   return {
-    expenses: await syncOne(EXPENSES_FILE, expenses),
-    budgets: await syncOne(BUDGETS_FILE, budgets),
+    expenses: await syncOne(EXPENSES_FILE, expenses, onBlockedDownload),
+    budgets: await syncOne(BUDGETS_FILE, budgets, onBlockedDownload),
   };
 }

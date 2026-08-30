@@ -40,6 +40,10 @@
   let connecting = $state(false);
   let syncing = $state(false);
   let syncMessage = $state('');
+  // Manual-download fallback (privacy features can block the in-page CSV
+  // download): { name, href, resolve } while sync waits for the user to save
+  // the file as a regular download and pick it here.
+  let syncFallback = $state(null);
 
   function isCurrent(file) {
     const path = location.pathname.split('/').pop() || 'index.html';
@@ -165,6 +169,7 @@
   // One line of merge-import results ("Imported: 3 new, 240 already present…").
   // r == null means a first-ever sync: there was no remote file to pull.
   function mergeSummary(label, r, noun) {
+    if (r && r.skipped) return label + ': skipped (download blocked).';
     if (r == null) return label + ': uploaded (no remote file yet).';
     return (
       label + ': ' + r.imported + ' new of ' + r.total + ' ' + noun +
@@ -206,12 +211,33 @@
     syncMessage = 'Disconnected. The files on Yandex Disk are untouched.';
   }
 
+  function onBlockedDownload(name, href) {
+    return new Promise((resolve) => {
+      syncFallback = { name, href, resolve };
+    });
+  }
+
+  async function fallbackFilePicked(file) {
+    if (!syncFallback || !file) return;
+    const { resolve } = syncFallback;
+    const text = await file.text();
+    syncFallback = null;
+    resolve(text);
+  }
+
+  function fallbackSkip() {
+    if (!syncFallback) return;
+    const { resolve } = syncFallback;
+    syncFallback = null;
+    resolve(null);
+  }
+
   async function runSync() {
     if (syncing) return;
     syncing = true;
     syncMessage = '';
     try {
-      const r = await diskSync.sync();
+      const r = await diskSync.sync({ onBlockedDownload });
       const pulled = ((r.expenses && r.expenses.imported) || 0) + ((r.budgets && r.budgets.imported) || 0);
       syncMessage =
         mergeSummary('Expenses', r.expenses, 'rows') + ' ' +
@@ -372,6 +398,24 @@
         disabled={connecting}
         bind:value={syncToken}
       />
+    {/if}
+    {#if syncFallback}
+      <p>
+        Your browser's privacy settings blocked downloading
+        <strong>{syncFallback.name}</strong> from Disk. Save it as a regular
+        download, then pick the saved file:
+      </p>
+      <p>
+        <a href={syncFallback.href} download={syncFallback.name} target="_blank" rel="noopener">
+          Download {syncFallback.name}
+        </a>
+      </p>
+      <input
+        type="file"
+        accept=".csv,text/csv"
+        onchange={(e) => fallbackFilePicked(e.target.files[0] || null)}
+      />
+      <p><button class="secondary" onclick={fallbackSkip}>Skip this file</button></p>
     {/if}
     {#if syncMessage}<p>{syncMessage}</p>{/if}
     <footer>

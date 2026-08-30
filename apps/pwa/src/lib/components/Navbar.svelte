@@ -7,6 +7,8 @@
   import * as budgets from '../client/budgets.api.js';
   import * as currenciesApi from '../client/currencies.api.js';
   import * as database from '../client/database.api.js';
+  import * as yadisk from '../client/yadisk.js';
+  import * as diskSync from '../client/disk-sync.js';
   // Navbar mask icons (phone layout). Imported through Vite so they get hashed
   // + precached; applied via the --icon CSS variable on each span.
   import addIcon from '../../assets/nav/add.svg?url';
@@ -30,6 +32,14 @@
   let currencyRates = $state([]);
   let currenciesUpdating = $state(false);
   let currenciesMessage = $state('');
+  // Pick up the OAuth redirect (#access_token=…) before reading the state.
+  yadisk.consumeRedirectToken();
+  let showSync = $state(false);
+  let syncConnected = $state(yadisk.isConnected());
+  let syncToken = $state('');
+  let connecting = $state(false);
+  let syncing = $state(false);
+  let syncMessage = $state('');
 
   function isCurrent(file) {
     const path = location.pathname.split('/').pop() || 'index.html';
@@ -60,10 +70,7 @@
     try {
       const text = await importFile.text();
       const r = await expenses.importCsv(text);
-      importMessage =
-        'Imported ' + r.imported + ' of ' + r.total + ' rows' +
-        (r.unmatched ? ', ' + r.unmatched + ' → Непонятно' : '') +
-        (r.skipped ? ', ' + r.skipped + ' skipped' : '') + '.';
+      importMessage = mergeSummary('Imported', r, 'rows');
     } catch (e) {
       console.error(e);
       importMessage = 'Import failed: ' + e.message;
@@ -116,9 +123,7 @@
       const text = await budgetImportFile.text();
       const r = await budgets.importCsv(text);
       budgetSkipped = r.skippedRows || [];
-      budgetImportMessage =
-        'Imported ' + r.imported + ' of ' + r.total + ' budgets' +
-        (r.skipped ? ', ' + r.skipped + ' skipped' : '') + '.';
+      budgetImportMessage = mergeSummary('Imported', r, 'budgets');
     } catch (e) {
       console.error(e);
       budgetImportMessage = 'Import failed: ' + e.message;
@@ -157,6 +162,69 @@
     }
   }
 
+  // One line of merge-import results ("Imported: 3 new, 240 already present…").
+  // r == null means a first-ever sync: there was no remote file to pull.
+  function mergeSummary(label, r, noun) {
+    if (r == null) return label + ': uploaded (no remote file yet).';
+    return (
+      label + ': ' + r.imported + ' new of ' + r.total + ' ' + noun +
+      (r.duplicates ? ', ' + r.duplicates + ' already present' : '') +
+      (r.unmatched ? ', ' + r.unmatched + ' → Непонятно' : '') +
+      (r.skipped ? ', ' + r.skipped + ' skipped' : '') + '.'
+    );
+  }
+
+  function openSync() {
+    syncToken = '';
+    syncMessage = '';
+    syncConnected = yadisk.isConnected();
+    showSync = true;
+  }
+
+  async function connectDisk() {
+    if (connecting || !syncToken.trim()) return;
+    connecting = true;
+    syncMessage = '';
+    try {
+      yadisk.setToken(syncToken);
+      await yadisk.checkConnection();
+      syncConnected = true;
+      syncToken = '';
+      syncMessage = 'Connected to Yandex Disk.';
+    } catch (e) {
+      console.error(e);
+      yadisk.disconnect();
+      syncMessage = 'Connection failed: ' + e.message;
+    } finally {
+      connecting = false;
+    }
+  }
+
+  function disconnectDisk() {
+    yadisk.disconnect();
+    syncConnected = false;
+    syncMessage = 'Disconnected. The files on Yandex Disk are untouched.';
+  }
+
+  async function runSync() {
+    if (syncing) return;
+    syncing = true;
+    syncMessage = '';
+    try {
+      const r = await diskSync.sync();
+      const pulled = ((r.expenses && r.expenses.imported) || 0) + ((r.budgets && r.budgets.imported) || 0);
+      syncMessage =
+        mergeSummary('Expenses', r.expenses, 'rows') + ' ' +
+        mergeSummary('Budgets', r.budgets, 'rows') +
+        (pulled ? ' Reload the page to see the synced data.' : '');
+    } catch (e) {
+      console.error(e);
+      syncMessage = 'Sync failed: ' + e.message;
+    } finally {
+      syncing = false;
+    }
+  }
+
   // Close the DB dropdown, then run the chosen action.
   function fromMenu(e, action) {
     e.preventDefault();
@@ -189,6 +257,7 @@
             <li><a href="#" onclick={(e) => fromMenu(e, openBudgetImport)}>Budgets Import</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, runBudgetExport)}>Budgets Export</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, openCurrencies)}>Currencies</a></li>
+            <li><a href="#" onclick={(e) => fromMenu(e, openSync)}>Sync</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, () => (showReset = true))}>Reset</a></li>
           </ul>
         </details>
@@ -268,6 +337,55 @@
       <button onclick={runBudgetImport} disabled={budgetImporting || !budgetImportFile} aria-busy={budgetImporting}>
         {budgetImporting ? 'Importing…' : 'Import'}
       </button>
+    </footer>
+  </article>
+</dialog>
+
+<!-- Yandex Disk sync modal (Pico): connect once, then manual pull-merge-push -->
+<dialog open={showSync}>
+  <article>
+    <header>
+      <button aria-label="Close" rel="prev" onclick={() => { if (!syncing && !connecting) showSync = false; }}></button>
+      <p><strong>Yandex Disk sync</strong></p>
+    </header>
+    {#if syncConnected}
+      <p>
+        Sync downloads <strong>expenses.csv</strong> and <strong>budgets.csv</strong> from the
+        app folder on your Yandex Disk, merges them into this device (nothing local is lost or
+        duplicated), then uploads the combined data back. Sync each device in turn to bring
+        them all up to date.
+      </p>
+    {:else}
+      <p>
+        {#if yadisk.CLIENT_ID}
+          <a href={yadisk.signInUrl()} target="_blank" rel="noopener">Get a token from Yandex</a>
+          (a Yandex page will show it after you confirm), then paste it here to connect
+          this device.
+        {:else}
+          Paste a Yandex Disk OAuth token to connect this device.
+        {/if}
+      </p>
+      <input
+        type="password"
+        placeholder="OAuth token"
+        autocomplete="off"
+        disabled={connecting}
+        bind:value={syncToken}
+      />
+    {/if}
+    {#if syncMessage}<p>{syncMessage}</p>{/if}
+    <footer>
+      {#if syncConnected}
+        <button class="secondary" onclick={disconnectDisk} disabled={syncing}>Disconnect</button>
+        <button onclick={runSync} disabled={syncing} aria-busy={syncing}>
+          {syncing ? 'Syncing…' : 'Sync now'}
+        </button>
+      {:else}
+        <button class="secondary" onclick={() => (showSync = false)} disabled={connecting}>Close</button>
+        <button onclick={connectDisk} disabled={connecting || !syncToken.trim()} aria-busy={connecting}>
+          {connecting ? 'Connecting…' : 'Connect'}
+        </button>
+      {/if}
     </footer>
   </article>
 </dialog>

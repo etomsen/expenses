@@ -77,12 +77,22 @@ export class DownloadBlockedError extends Error {
   }
 }
 
-// Returns the file's text, or null when it doesn't exist on Disk yet.
-export async function download(name) {
+// Signed, short-lived download URL for a file in the app folder, or null when
+// the file doesn't exist. Goes to cloud-api only (reachable even through the
+// privacy proxies), so callers can re-request a FRESH href right when they
+// need one — a stored href may already be expired.
+export async function downloadHref(name) {
   const res = await api('/resources/download?path=' + encodeURIComponent('app:/' + name));
   if (res.status === 404) return null;
   if (!res.ok) throw new Error('Yandex Disk download: HTTP ' + res.status);
   const { href } = await res.json();
+  return href;
+}
+
+// Returns the file's text, or null when it doesn't exist on Disk yet.
+export async function download(name) {
+  const href = await downloadHref(name);
+  if (href == null) return null;
   let file;
   try {
     file = await fetch(href);

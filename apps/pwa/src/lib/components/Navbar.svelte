@@ -213,8 +213,23 @@
 
   function onBlockedDownload(name, href) {
     return new Promise((resolve) => {
-      syncFallback = { name, href, resolve };
+      syncFallback = { name, href, resolve, error: '' };
     });
+  }
+
+  // The signed href is short-lived, so request a FRESH one at tap time (that
+  // call goes to cloud-api, which works even where the download host doesn't).
+  // Content-Disposition is attachment, so assigning location saves the file
+  // without leaving the app.
+  async function fallbackDownload() {
+    if (!syncFallback) return;
+    try {
+      const href = await yadisk.downloadHref(syncFallback.name);
+      location.href = href || syncFallback.href;
+    } catch (e) {
+      console.error(e);
+      syncFallback = { ...syncFallback, error: 'Could not start the download: ' + e.message };
+    }
   }
 
   async function fallbackFilePicked(file) {
@@ -282,6 +297,7 @@
             <li><a href="#" onclick={(e) => fromMenu(e, runExport)}>Export</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, openBudgetImport)}>Budgets Import</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, runBudgetExport)}>Budgets Export</a></li>
+            <li><a href="categories.html">Categories</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, openCurrencies)}>Currencies</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, openSync)}>Sync</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, () => (showReset = true))}>Reset</a></li>
@@ -406,10 +422,9 @@
         download, then pick the saved file:
       </p>
       <p>
-        <a href={syncFallback.href} download={syncFallback.name} target="_blank" rel="noopener">
-          Download {syncFallback.name}
-        </a>
+        <button onclick={fallbackDownload}>Download {syncFallback.name}</button>
       </p>
+      {#if syncFallback.error}<p>{syncFallback.error}</p>{/if}
       <input
         type="file"
         accept=".csv,text/csv"

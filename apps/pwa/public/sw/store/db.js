@@ -101,7 +101,7 @@ async function createDb() {
       supercategory TEXT           NOT NULL,
       created_at    TIMESTAMPTZ    NOT NULL DEFAULT now(),
       FOREIGN KEY (category, supercategory)
-        REFERENCES category (category, supercategory)
+        REFERENCES category (category, supercategory) ON UPDATE CASCADE
     );
 
     ALTER TABLE expenses ADD COLUMN IF NOT EXISTS amount_currency TEXT;
@@ -119,7 +119,7 @@ async function createDb() {
       date_from     DATE           NOT NULL,
       date_till     DATE           NOT NULL,
       FOREIGN KEY (category, supercategory)
-        REFERENCES category (category, supercategory)
+        REFERENCES category (category, supercategory) ON UPDATE CASCADE
     );
 
     CREATE INDEX IF NOT EXISTS idx_budget_date_till ON budget (date_till);
@@ -129,6 +129,22 @@ async function createDb() {
       rate NUMERIC(14, 6) NOT NULL CHECK (rate > 0)
     );
   `);
+
+  // Migration: older DBs were created without ON UPDATE CASCADE on the
+  // expenses/budget → category foreign keys. Renaming a category updates the
+  // category row and relies on the cascade to carry its expenses and budgets.
+  const fks = await db.query(
+    `SELECT conrelid::regclass::text AS tbl, conname
+     FROM pg_constraint
+     WHERE contype = 'f' AND confrelid = 'category'::regclass AND confupdtype <> 'c'`
+  );
+  for (const { tbl, conname } of fks.rows) {
+    await db.exec(
+      `ALTER TABLE ${tbl} DROP CONSTRAINT "${conname}",
+         ADD CONSTRAINT "${conname}" FOREIGN KEY (category, supercategory)
+         REFERENCES category (category, supercategory) ON UPDATE CASCADE`
+    );
+  }
 
   // Seed default categories only on first launch (empty table).
   const { rows } = await db.query(`SELECT COUNT(*)::int AS n FROM category`);
@@ -204,6 +220,106 @@ export async function listCategories() {
     `SELECT category, supercategory FROM category ORDER BY usage_count DESC, category`
   );
   return result.rows;
+}
+
+// ---- Category management (categories.html) ----
+
+// Every category with how many expenses / budgets use it. The fallback
+// category is flagged: it can't be renamed or deleted (deleted categories'
+// expenses land in it, and CSV import relies on its name).
+export async function listCategoriesDetailed() {
+  const db = await getDb();
+  const result = await db.query(
+    `SELECT c.category, c.supercategory,
+            (SELECT COUNT(*)::int FROM expenses e WHERE e.category = c.category) AS expenses,
+            (SELECT COUNT(*)::int FROM budget b WHERE b.category = c.category) AS budgets
+     FROM category c
+     ORDER BY c.supercategory, c.category`
+  );
+  return result.rows.map((r) => ({ ...r, fallback: r.category === FALLBACK_CATEGORY.category }));
+}
+
+export class CategoryError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function cleanName(v, what) {
+  const s = String(v || '').trim();
+  if (!s) throw new CategoryError(`${what} is required`);
+  return s;
+}
+
+async function categoryExists(db, name) {
+  const r = await db.query(`SELECT 1 FROM category WHERE lower(category) = lower($1)`, [name]);
+  return r.rows.length > 0;
+}
+
+export async function insertCategory({ category, supercategory }) {
+  const db = await getDb();
+  category = cleanName(category, 'Category');
+  supercategory = cleanName(supercategory, 'Supercategory');
+  if (await categoryExists(db, category)) {
+    throw new CategoryError(`Category "${category}" already exists`, 409);
+  }
+  await db.query(`INSERT INTO category (category, supercategory) VALUES ($1, $2)`, [category, supercategory]);
+  return { category, supercategory };
+}
+
+// Rename a category and/or move it to another supercategory. Its expenses and
+// budgets follow it (ON UPDATE CASCADE on both foreign keys).
+export async function updateCategory(oldName, { category, supercategory }) {
+  const db = await getDb();
+  category = cleanName(category, 'Category');
+  supercategory = cleanName(supercategory, 'Supercategory');
+  const cur = await db.query(`SELECT category FROM category WHERE category = $1`, [oldName]);
+  if (!cur.rows.length) throw new CategoryError(`Category "${oldName}" not found`, 404);
+  if (oldName === FALLBACK_CATEGORY.category) {
+    throw new CategoryError(`"${oldName}" is the fallback category and can't be changed`);
+  }
+  if (category.toLowerCase() !== oldName.toLowerCase() && (await categoryExists(db, category))) {
+    throw new CategoryError(`Category "${category}" already exists`, 409);
+  }
+  await db.query(`UPDATE category SET category = $2, supercategory = $3 WHERE category = $1`, [
+    oldName,
+    category,
+    supercategory,
+  ]);
+  return { category, supercategory };
+}
+
+// Delete a category: its expenses AND budgets move to the fallback category
+// (Непонятно), then the category row goes. Returns how many were moved.
+export async function deleteCategory(name) {
+  const db = await getDb();
+  if (name === FALLBACK_CATEGORY.category) {
+    throw new CategoryError(`"${name}" is the fallback category and can't be deleted`);
+  }
+  const cur = await db.query(`SELECT usage_count FROM category WHERE category = $1`, [name]);
+  if (!cur.rows.length) throw new CategoryError(`Category "${name}" not found`, 404);
+  return db.transaction(async (tx) => {
+    const fb = FALLBACK_CATEGORY;
+    await tx.query(
+      `INSERT INTO category (category, supercategory) VALUES ($1, $2) ON CONFLICT (category) DO NOTHING`,
+      [fb.category, fb.supercategory]
+    );
+    const moved = await tx.query(
+      `UPDATE expenses SET category = $2, supercategory = $3 WHERE category = $1`,
+      [name, fb.category, fb.supercategory]
+    );
+    const budgets = await tx.query(
+      `UPDATE budget SET category = $2, supercategory = $3 WHERE category = $1`,
+      [name, fb.category, fb.supercategory]
+    );
+    await tx.query(`UPDATE category SET usage_count = usage_count + $2 WHERE category = $1`, [
+      fb.category,
+      cur.rows[0].usage_count,
+    ]);
+    await tx.query(`DELETE FROM category WHERE category = $1`, [name]);
+    return { moved: moved.affectedRows || 0, budgets: budgets.affectedRows || 0 };
+  });
 }
 
 const PERIOD_RANGES = {

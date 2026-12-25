@@ -177,7 +177,7 @@
           <th scope="col">Amount</th>
           <th scope="col">Original</th>
           <th scope="col">Category</th>
-          <th scope="col">Supercategory</th>
+          <th scope="col"><span class="long">Supercategory</span><abbr class="short" title="Supercategory">Super.</abbr></th>
         </tr>
       </thead>
       <tbody>
@@ -186,6 +186,7 @@
             <th scope="row">{formatDate(e.data)}</th>
             <td>
               <a href="#" aria-label="Edit" onclick={(ev) => { ev.preventDefault(); openEdit(e); }}>{e.amount + ' ' + e.currency}</a>
+              {#if e.amount_currency}<small class="orig short">{e.amount_currency}</small>{/if}
             </td>
             <td>{e.amount_currency || ''}</td>
             <td>
@@ -273,6 +274,8 @@
 </main>
 
 <style>
+  /* Phone-only bits (see the media block below, which must come after). */
+  .short { display: none; }
   @media (max-width: 540px) {
     main.container {
       padding-left: 0.5rem;
@@ -291,6 +294,23 @@
     main table th[scope='row'],
     main table td:nth-child(2) {
       white-space: nowrap;
+    }
+    /* Keep the table within a phone screen (iPhone 16: 393px): a short
+       Supercategory header, and long category names break inside the cell. */
+    main table td:nth-child(n + 4) {
+      overflow-wrap: anywhere;
+    }
+    .long { display: none; }
+    .short { display: inline; }
+    /* No separate Original column: the original entry goes under the amount. */
+    main table th:nth-child(3),
+    main table td:nth-child(3) {
+      display: none;
+    }
+    .orig.short {
+      display: block;
+      color: var(--pico-muted-color);
+      font-size: 0.7rem;
     }
   }
 </style>

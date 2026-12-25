@@ -33,6 +33,7 @@ export default defineConfig({
         charts: resolve(root, 'charts.html'),
         budget: resolve(root, 'budget.html'),
         'budget-transactions': resolve(root, 'budget-transactions.html'),
+        categories: resolve(root, 'categories.html'),
       },
     },
   },

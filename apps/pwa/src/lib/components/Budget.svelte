@@ -268,11 +268,11 @@
       </label>
 
       <div style="display: flex; gap: 1rem">
-        <label style="flex: 1">
+        <label style="flex: 1; min-width: 0">
           From
           <input type="date" bind:value={form.dateFrom} required />
         </label>
-        <label style="flex: 1">
+        <label style="flex: 1; min-width: 0">
           Till
           <input type="date" bind:value={form.dateTill} required />
         </label>

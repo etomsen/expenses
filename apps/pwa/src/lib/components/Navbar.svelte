@@ -297,6 +297,7 @@
             <li><a href="#" onclick={(e) => fromMenu(e, runExport)}>Export</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, openBudgetImport)}>Budgets Import</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, runBudgetExport)}>Budgets Export</a></li>
+            <li><a href="categories.html">Categories</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, openCurrencies)}>Currencies</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, openSync)}>Sync</a></li>
             <li><a href="#" onclick={(e) => fromMenu(e, () => (showReset = true))}>Reset</a></li>

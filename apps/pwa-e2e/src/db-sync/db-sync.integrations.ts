@@ -169,7 +169,7 @@ test('blocked CSV download falls back to a manual file pick', async ({ page }) =
     await po.syncNowButton().click();
 
     await expect(po.dialog()).toContainText('blocked downloading', { timeout: 30_000 });
-    await expect(po.dialog().getByRole('link', { name: 'Download expenses.csv' })).toBeVisible();
+    await expect(po.dialog().getByRole('button', { name: 'Download expenses.csv' })).toBeVisible();
     await po.dialog().locator('input[type=file]').setInputFiles({
       name: 'expenses.csv',
       mimeType: 'text/csv',
